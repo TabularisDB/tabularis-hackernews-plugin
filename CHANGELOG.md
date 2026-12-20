@@ -1,3 +1,16 @@
+## [0.2.0] - 2026-12-20
+
+### 🚀 Features
+
+- Expose Hacker News functions in Tabularis without chrono
+
+### 🐛 Bug Fixes
+
+- *(deps)* Ship patched Rust dependencies (#14)
+
+### ⚙️ Miscellaneous Tasks
+
+- *(release)* V0.1.3
 ## [0.1.3] - 2026-10-25
 
 ### 🐛 Bug Fixes
