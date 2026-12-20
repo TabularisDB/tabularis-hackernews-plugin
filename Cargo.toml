@@ -1,12 +1,17 @@
 [package]
 name = "tabularis-hackernews-plugin"
-version = "0.1.4"
+version = "0.2.0"
 edition = "2021"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-duckdb = { version = "1", features = ["bundled"] }
+duckdb-neo = { version = "0.20001.0", default-features = false, features = ["bundled"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
 futures = "0.3"
+
+# duckdb-neo still imports paste::paste! (RUSTSEC-2024-0436).
+# Remove the adapter when upstream switches to a maintained macro.
+[patch.crates-io]
+paste = { path = "compat/paste" }

@@ -1,7 +1,7 @@
 {
   "id": "hackernews",
   "name": "Hacker News",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "kind": "driver",
   "description": "Query Hacker News stories, comments, users and polls as SQL tables using the public API.",
   "engine": "hackernews",
@@ -11,16 +11,58 @@
   "executable": "tabularis-hackernews-plugin",
   "color": "#ff6600",
   "icon": "https://raw.githubusercontent.com/TabularisDB/tabularis-hackernews-plugin/main/hackernews-logo.png",
+  "screenshots": [
+    {
+      "url": "https://raw.githubusercontent.com/TabularisDB/tabularis-hackernews-plugin/v0.2.0/assets/screenshots/functions.png",
+      "caption": "Find the source, UTC publication time, discussion and author profile for each story.",
+      "alt": "SQL console with all four Hacker News functions and their results"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/TabularisDB/tabularis-hackernews-plugin/v0.2.0/assets/screenshots/comparison.png",
+      "caption": "Compare points and comments on the highest-scoring Show HN submissions.",
+      "alt": "Grouped bar chart of story points and comments by author"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/TabularisDB/tabularis-hackernews-plugin/v0.2.0/assets/screenshots/notebook.png",
+      "caption": "Run the sample notebook to summarize the feed and rank the most shared domains.",
+      "alt": "Two successful SQL notebook cells showing feed totals and a domain ranking"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/TabularisDB/tabularis-hackernews-plugin/v0.2.0/assets/screenshots/query.png",
+      "caption": "Join stories with user profiles to see author karma alongside points and comments.",
+      "alt": "Show HN projects and their authors in the results grid"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/TabularisDB/tabularis-hackernews-plugin/v0.2.0/assets/screenshots/discussions.png",
+      "caption": "Group stories by the number of comments to see how much discussion they generated.",
+      "alt": "Pie chart showing four ranges of comment counts"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/TabularisDB/tabularis-hackernews-plugin/v0.2.0/assets/screenshots/feed.png",
+      "caption": "Choose a feed and control how many stories, comments and profiles to load.",
+      "alt": "Hacker News settings for the Show HN feed, comments, users and poll options"
+    }
+  ],
   "capabilities": {
     "schemas": false,
     "views": false,
-    "routines": false,
+    "routines": true,
     "file_based": false,
     "folder_based": false,
     "identifier_quote": "\"",
     "alter_primary_key": false,
     "alter_column": false,
     "create_foreign_keys": false,
+    "sql_syntax": {
+      "formatter": "duckdb",
+      "functions": [
+        "hn_item_url",
+        "hn_user_url",
+        "hn_domain",
+        "hn_time"
+      ]
+    },
+    "manage_tables": false,
     "no_connection_required": true
   },
   "data_types": [

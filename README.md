@@ -16,14 +16,14 @@
 
 <p align="center">
 
-![](https://img.shields.io/github/release/debba/tabularis-hackernews-plugin.svg?style=flat)
-![](https://img.shields.io/github/downloads/debba/tabularis-hackernews-plugin/total.svg?style=flat)
-![Build & Release](https://github.com/debba/tabularis-hackernews-plugin/workflows/Release/badge.svg)
+![](https://img.shields.io/github/release/TabularisDB/tabularis-hackernews-plugin.svg?style=flat)
+![](https://img.shields.io/github/downloads/TabularisDB/tabularis-hackernews-plugin/total.svg?style=flat)
+![Build & Release](https://github.com/TabularisDB/tabularis-hackernews-plugin/workflows/Release/badge.svg)
 [![Discord](https://img.shields.io/discord/1470772941296894128?color=5865F2&logo=discord&logoColor=white)](https://discord.com/invite/K2hmhfHRSt)
 
 </p>
 
-A Hacker News plugin for [Tabularis](https://github.com/debba/tabularis), the lightweight database management tool.
+A Hacker News plugin for [Tabularis](https://github.com/TabularisDB/tabularis), the lightweight database management tool.
 
 This plugin turns the **HN public API into a queryable SQL database**. Stories, comments, users and polls become real tables. Full SQL support via an in-memory DuckDB engine — `JOIN` across tables, `GROUP BY`, window functions, CTEs.
 
@@ -39,6 +39,7 @@ This plugin turns the **HN public API into a queryable SQL database**. Stories, 
   - [Manual Installation](#manual-installation)
 - [How It Works](#how-it-works)
 - [Settings](#settings)
+- [Hacker News functions](#hacker-news-functions)
 - [Example Queries](#example-queries)
 - [Supported Operations](#supported-operations)
 - [Development](#development)
@@ -64,7 +65,7 @@ Open **Settings → Available Plugins** in Tabularis and install **Hacker News**
 
 ### Manual Installation
 
-1. Download the latest release archive for your platform from the [Releases page](https://github.com/debba/tabularis-hackernews-plugin/releases).
+1. Download the latest release archive for your platform from the [Releases page](https://github.com/TabularisDB/tabularis-hackernews-plugin/releases).
 2. Extract the archive.
 3. Copy `tabularis-hackernews-plugin` (or `tabularis-hackernews-plugin.exe` on Windows) and `.tabularium` into the Tabularis plugins directory:
 
@@ -112,11 +113,43 @@ Configure via **Settings → gear icon** next to the Hacker News driver.
 | `timeout` | Timeout (s) | number | `10` | HTTP timeout in seconds for HN API requests |
 | `cache_ttl_minutes` | Cache TTL (min) | number | `0` | Auto-refresh data after N minutes. `0` = disabled |
 
+## Hacker News functions
+
+Open **Routines → Functions** in the Explorer as soon as you connect. Expand a function to see its input or double-click it to open the definition and a sample query. The catalog is available before the feed loads.
+
+Type `hn_` in the SQL editor to see the four functions. They run locally on the current snapshot and return `NULL` for missing values.
+
+| Function | Result |
+|---|---|
+| `hn_item_url(id)` | Hacker News link to a story, poll or comment |
+| `hn_user_url("by")` | Profile link with the username URL-encoded |
+| `hn_domain(url)` | Lowercase HTTP or HTTPS host without the port, including subdomains |
+| `hn_time(time)` | Unix seconds formatted as UTC text in `YYYY-MM-DD HH:MM:SS` format |
+
+```sql
+SELECT
+    hn_domain(url) AS source,
+    hn_time(time) AS posted_utc,
+    score AS points,
+    hn_item_url(id) AS discussion,
+    hn_user_url("by") AS profile
+FROM stories
+WHERE url IS NOT NULL
+ORDER BY points DESC
+LIMIT 12;
+```
+
+![Hacker News functions in the SQL editor](assets/screenshots/functions.png)
+
+To explore the same data in a notebook, select the **show** feed and download [Show HN overview](examples/show-hn.tabularis-notebook). Open a notebook on your Hacker News connection, choose **Import Notebook**, then **Run All**. Both cells use only the stories table.
+
+![Show HN notebook with feed totals and top domains](assets/screenshots/notebook.png)
+
 ## Example Queries
 
 ```sql
 -- Top 10 stories by score
-SELECT title, score, by, url
+SELECT title, score, "by", url
 FROM stories
 ORDER BY score DESC
 LIMIT 10;
@@ -124,12 +157,12 @@ LIMIT 10;
 
 ```sql
 -- Who posts the most? And how well do they do?
-SELECT by,
+SELECT "by",
        COUNT(*)   AS posts,
        AVG(score) AS avg_score,
        MAX(score) AS best_score
 FROM stories
-GROUP BY by
+GROUP BY "by"
 ORDER BY posts DESC
 LIMIT 10;
 ```
@@ -164,10 +197,10 @@ ORDER BY type, rank_in_type;
 
 ```sql
 -- Stories from the last 24 hours with at least 10 points
-SELECT title, score, by,
-       epoch_ms(time * 1000)::TIMESTAMP AS posted_at
+SELECT title, score, "by",
+       hn_time(time) AS posted_utc
 FROM stories
-WHERE time > epoch(now()) - 86400
+WHERE time + 86400 > epoch(now())
   AND score >= 10
 ORDER BY score DESC;
 ```
@@ -180,6 +213,23 @@ ORDER BY karma DESC
 LIMIT 10;
 ```
 
+### Chart points and comments
+
+```sql
+SELECT
+    "by" AS author,
+    score AS points,
+    descendants AS comments
+FROM stories
+WHERE descendants > 0
+ORDER BY points DESC
+LIMIT 8;
+```
+
+Select **Chart → Bar**. Use `author` on the X axis and select both `points` and `comments` on the Y axis.
+
+![Points and comments by author](assets/screenshots/comparison.png)
+
 ## Supported Operations
 
 | Method | Description |
@@ -188,6 +238,8 @@ LIMIT 10;
 | `get_databases` | Returns `["hackernews"]` |
 | `get_tables` | Lists active tables based on current settings |
 | `get_columns` | Get column schema for a table |
+| `get_routines` | List the four built-in Hacker News functions |
+| `get_routine_parameters` / `get_routine_definition` | Inspect a function's input, SQL definition and example |
 | `execute_query` | Execute SQL with pagination support |
 | `get_schema_snapshot` | Full schema dump in one call (used for ER diagrams) |
 | `get_all_columns_batch` | All columns for all tables in one call |
@@ -199,7 +251,8 @@ LIMIT 10;
 ### Building
 
 ```bash
-cargo build --release
+cargo build --release --locked
+cargo test --locked --all-targets
 ```
 
 ### Testing the Plugin

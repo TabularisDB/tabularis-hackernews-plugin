@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "title": "Show HN overview",
+  "createdAt": "2026-12-20T06:40:30.402Z",
+  "cells": [
+    {
+      "type": "sql",
+      "content": "SELECT count(*) AS stories, count(DISTINCT \"by\") AS authors,\n       count(DISTINCT hn_domain(url)) AS sources, sum(descendants) AS comments\nFROM stories;",
+      "name": "Show HN overview"
+    },
+    {
+      "type": "sql",
+      "content": "SELECT hn_domain(url) AS source, count(*) AS stories,\n       max(score) AS best_score, sum(descendants) AS comments\nFROM stories WHERE url IS NOT NULL\nGROUP BY source ORDER BY stories DESC, best_score DESC LIMIT 5;",
+      "name": "Most shared domains"
+    }
+  ]
+}

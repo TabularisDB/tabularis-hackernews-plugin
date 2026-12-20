@@ -1,10 +1,14 @@
-use duckdb::{params, Connection};
+mod db;
+mod routines;
+
+use db::{build_db, run_query};
+use duckdb_neo::connection::Connection;
 use serde_json::{json, Value as JsonValue};
 use std::collections::{HashMap, HashSet};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::{self, BufRead, Write};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const BASE: &str = "https://hacker-news.firebaseio.com/v0";
 
@@ -76,8 +80,8 @@ fn col(name: &str, data_type: &str, nullable: bool, pk: bool, comment: &str) -> 
         "name": name,
         "data_type": data_type,
         "is_nullable": nullable,
-        "column_default": null,
-        "is_primary_key": pk,
+        "default_value": null,
+        "is_pk": pk,
         "is_auto_increment": false,
         "comment": comment,
     })
@@ -417,93 +421,6 @@ async fn fetch_hn_data(settings: &JsonValue) -> Result<HnData, String> {
 }
 
 // ---------------------------------------------------------------------------
-// DuckDB build
-// ---------------------------------------------------------------------------
-
-fn build_db(data: &HnData, include_comments: bool, include_users: bool, include_polls: bool) -> Result<Connection, String> {
-    let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
-
-    conn.execute_batch(r#"
-        CREATE TABLE stories (
-            id          BIGINT,
-            title       VARCHAR,
-            url         VARCHAR,
-            score       INTEGER,
-            "by"        VARCHAR,
-            time        BIGINT,
-            descendants INTEGER,
-            type        VARCHAR,
-            text        VARCHAR
-        )
-    "#).map_err(|e| e.to_string())?;
-    {
-        let mut stmt = conn.prepare("INSERT INTO stories VALUES (?,?,?,?,?,?,?,?,?)")
-            .map_err(|e| e.to_string())?;
-        for s in &data.stories {
-            stmt.execute(params![s.id, s.title, s.url, s.score, s.by, s.time, s.descendants, s.story_type, s.text])
-                .map_err(|e| e.to_string())?;
-        }
-    }
-
-    if include_comments {
-        conn.execute_batch(r#"
-            CREATE TABLE comments (
-                id       BIGINT,
-                story_id BIGINT,
-                parent   BIGINT,
-                "by"     VARCHAR,
-                text     VARCHAR,
-                time     BIGINT,
-                depth    INTEGER
-            )
-        "#).map_err(|e| e.to_string())?;
-        let mut stmt = conn.prepare("INSERT INTO comments VALUES (?,?,?,?,?,?,?)")
-            .map_err(|e| e.to_string())?;
-        for c in &data.comments {
-            stmt.execute(params![c.id, c.story_id, c.parent, c.by, c.text, c.time, c.depth])
-                .map_err(|e| e.to_string())?;
-        }
-    }
-
-    if include_users {
-        conn.execute_batch(r#"
-            CREATE TABLE users (
-                id              VARCHAR,
-                karma           INTEGER,
-                created         BIGINT,
-                about           VARCHAR,
-                submitted_count INTEGER
-            )
-        "#).map_err(|e| e.to_string())?;
-        let mut stmt = conn.prepare("INSERT INTO users VALUES (?,?,?,?,?)")
-            .map_err(|e| e.to_string())?;
-        for u in &data.users {
-            stmt.execute(params![u.id, u.karma, u.created, u.about, u.submitted_count])
-                .map_err(|e| e.to_string())?;
-        }
-    }
-
-    if include_polls {
-        conn.execute_batch(r#"
-            CREATE TABLE poll_options (
-                id      BIGINT,
-                poll_id BIGINT,
-                text    VARCHAR,
-                score   INTEGER
-            )
-        "#).map_err(|e| e.to_string())?;
-        let mut stmt = conn.prepare("INSERT INTO poll_options VALUES (?,?,?,?)")
-            .map_err(|e| e.to_string())?;
-        for p in &data.poll_options {
-            stmt.execute(params![p.id, p.poll_id, p.text, p.score])
-                .map_err(|e| e.to_string())?;
-        }
-    }
-
-    Ok(conn)
-}
-
-// ---------------------------------------------------------------------------
 // DB cache
 // ---------------------------------------------------------------------------
 
@@ -521,96 +438,12 @@ fn ensure_db(state: &mut State, rt: &tokio::runtime::Runtime) -> Result<(), Stri
     let include_polls    = state.get_bool("include_polls", false);
 
     let data = rt.block_on(fetch_hn_data(&state.settings))?;
-    let conn = build_db(&data, include_comments, include_users, include_polls)?;
+    let conn = build_db(&data, include_comments, include_users, include_polls).map_err(|e| e.to_string())?;
 
     state.db           = Some(conn);
     state.settings_hash = current_hash;
     state.built_at      = now_secs();
     Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Query execution
-// ---------------------------------------------------------------------------
-
-fn run_query(conn: &Connection, query: &str, page: usize, page_size: usize) -> Result<JsonValue, String> {
-    let t0 = Instant::now();
-    let mut stmt = conn.prepare(query).map_err(|e| e.to_string())?;
-    let mut all_rows: Vec<Vec<JsonValue>> = Vec::new();
-
-    {
-        // query() executes the statement and sets the result on stmt.
-        // Column metadata is only available after execution, so we collect row
-        // data here with trial-and-error indexing, then read column names from
-        // stmt after this block (Rows::drop only removes its reference to stmt,
-        // it does NOT destroy the result, so column_count()/column_name() work).
-        let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
-        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-            let mut row_data = Vec::new();
-            let mut i = 0usize;
-            loop {
-                match row.get::<_, duckdb::types::Value>(i) {
-                    Ok(v)  => { row_data.push(duckdb_val_to_json(v)); i += 1; }
-                    Err(_) => break,
-                }
-            }
-            all_rows.push(row_data);
-        }
-    } // Rows dropped here — stmt.result is still intact
-
-    // Statement was executed; result metadata is now accessible
-    let col_count = stmt.column_count();
-    let col_names: Vec<String> = (0..col_count)
-        .map(|i| stmt.column_name(i).map(|s| s.to_string()).unwrap_or_else(|_| format!("col_{}", i)))
-        .collect();
-
-    let elapsed       = t0.elapsed().as_millis() as u64;
-    let total_count   = all_rows.len();
-    let page_rows: Vec<Vec<JsonValue>> = if page_size > 0 && total_count > page_size {
-        let offset = ((page.saturating_sub(1)) * page_size).min(total_count);
-        let end    = (offset + page_size).min(total_count);
-        all_rows[offset..end].to_vec()
-    } else {
-        all_rows
-    };
-    let affected_rows = page_rows.len();
-
-    Ok(json!({
-        "columns":          col_names,
-        "rows":             page_rows,
-        "total_count":      total_count,
-        "affected_rows":    affected_rows,
-        "execution_time_ms": elapsed,
-    }))
-}
-
-// ---------------------------------------------------------------------------
-// DuckDB value → JSON
-// ---------------------------------------------------------------------------
-
-fn duckdb_val_to_json(val: duckdb::types::Value) -> JsonValue {
-    use duckdb::types::Value;
-    match val {
-        Value::Null         => JsonValue::Null,
-        Value::Boolean(b)   => json!(b),
-        Value::TinyInt(i)   => json!(i),
-        Value::SmallInt(i)  => json!(i),
-        Value::Int(i)       => json!(i),
-        Value::BigInt(i)    => json!(i),
-        Value::HugeInt(i)   => json!(i.to_string()),
-        Value::UTinyInt(i)  => json!(i),
-        Value::USmallInt(i) => json!(i),
-        Value::UInt(i)      => json!(i),
-        Value::UBigInt(i)   => json!(i),
-        Value::Float(f)     => json!(f),
-        Value::Double(f)    => json!(f),
-        Value::Text(s)      => json!(s),
-        Value::Blob(b)      => json!(format!("<binary {} bytes>", b.len())),
-        Value::Timestamp(_, i) => json!(i),
-        Value::Date32(i)    => json!(i),
-        Value::Time64(_, i) => json!(i),
-        _                   => JsonValue::Null,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -705,7 +538,8 @@ fn main() {
                     None    => { send_error(&mut stdout, id, -32602, "Missing query"); continue; }
                 };
                 let page      = params.get("page").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
-                let page_size = params.get("page_size").and_then(|v| v.as_u64()).unwrap_or(100) as usize;
+                let page_size = params.get("limit").or_else(|| params.get("page_size"))
+                    .map_or(100, |v| v.as_u64().unwrap_or(0)) as usize;
 
                 if let Err(e) = ensure_db(&mut state, &rt) {
                     send_error(&mut stdout, id, -32603, &e);
@@ -715,43 +549,33 @@ fn main() {
                 let result = run_query(state.db.as_ref().unwrap(), &query, page, page_size);
                 match result {
                     Ok(v)  => send_success(&mut stdout, id, v),
-                    Err(e) => send_error(&mut stdout, id, -32603, &e),
+                    Err(e) => send_error(&mut stdout, id, -32603, &e.to_string()),
                 }
             }
 
             "get_schema_snapshot" => {
-                let tables = state.active_tables();
-                let tables_json: Vec<JsonValue> = tables.iter()
-                    .map(|&t| json!({"name": t, "schema": null, "comment": table_comment(t)}))
+                let snapshot: Vec<_> = state.active_tables().into_iter()
+                    .map(|table| json!({
+                        "name": table,
+                        "columns": columns_for(table),
+                        "foreign_keys": [],
+                    }))
                     .collect();
-                let columns_map: serde_json::Map<String, JsonValue> = tables.iter()
-                    .map(|&t| (t.to_string(), columns_for(t)))
-                    .collect();
-                let fk_map: serde_json::Map<String, JsonValue> = tables.iter()
-                    .map(|&t| (t.to_string(), json!([])))
-                    .collect();
-                send_success(&mut stdout, id, json!({
-                    "tables":       tables_json,
-                    "columns":      columns_map,
-                    "foreign_keys": fk_map,
-                }));
+                send_success(&mut stdout, id, json!(snapshot));
             }
 
-            "get_all_columns_batch" => {
-                let tables = params.get("tables").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                let result: serde_json::Map<String, JsonValue> = tables.iter()
-                    .filter_map(|v| v.as_str())
-                    .map(|t| (t.to_string(), columns_for(t)))
-                    .collect();
-                send_success(&mut stdout, id, JsonValue::Object(result));
-            }
-
-            "get_all_foreign_keys_batch" => {
-                let tables = params.get("tables").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                let result: serde_json::Map<String, JsonValue> = tables.iter()
-                    .filter_map(|v| v.as_str())
-                    .map(|t| (t.to_string(), json!([])))
-                    .collect();
+            "get_all_columns_batch" | "get_all_foreign_keys_batch" => {
+                let tables = params.get("tables").and_then(|v| v.as_array())
+                    .map(|list| list.iter().filter_map(JsonValue::as_str).collect())
+                    .unwrap_or_else(|| state.active_tables());
+                let result = tables.into_iter().map(|table| {
+                    let values = if method == "get_all_columns_batch" {
+                        columns_for(table)
+                    } else {
+                        json!([])
+                    };
+                    (table.to_string(), values)
+                }).collect();
                 send_success(&mut stdout, id, JsonValue::Object(result));
             }
 
@@ -759,7 +583,26 @@ fn main() {
                 send_error(&mut stdout, id, -32603, "Hacker News is a read-only data source.");
             }
 
-            m if m.starts_with("get_") => send_success(&mut stdout, id, json!([])),
+            "get_routines" => send_success(&mut stdout, id, routines::list()),
+
+            "get_routine_parameters" | "get_routine_definition" => {
+                let name = params.get("routine_name").or_else(|| params.get("routine"))
+                    .and_then(JsonValue::as_str).unwrap_or_default();
+                let Some(routine) = routines::FUNCTIONS.iter().find(|f| f.name.eq_ignore_ascii_case(name)) else {
+                    send_error(&mut stdout, id, -32602, "Unknown Hacker News function");
+                    continue;
+                };
+                let result = if method == "get_routine_parameters" {
+                    routine.parameters()
+                } else {
+                    JsonValue::String(routine.definition())
+                };
+                send_success(&mut stdout, id, result);
+            }
+
+            "get_indexes" | "get_foreign_keys" | "get_views" | "get_triggers" => {
+                send_success(&mut stdout, id, json!([]));
+            }
 
             _ => send_error(&mut stdout, id, -32601, &format!("Method '{}' not implemented", method)),
         }
